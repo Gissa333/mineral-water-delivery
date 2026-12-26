@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 
 // © 2026 وقاص عباس جاويش التوم — جميع الحقوق محفوظة.
 
@@ -25,6 +26,40 @@ object LocationHelper {
             PackageManager.PERMISSION_GRANTED ||
             context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) ==
             PackageManager.PERMISSION_GRANTED
+
+    /** إذن الموقع الدقيق تحديدًا، لا التقريبي وحده. */
+    fun hasFinePermission(context: Context): Boolean =
+        Build.VERSION.SDK_INT < 23 ||
+            context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+
+    fun isGpsEnabled(context: Context): Boolean {
+        val manager = context.getSystemService(Context.LOCATION_SERVICE)
+            as? LocationManager ?: return false
+        return try {
+            manager.isProviderEnabled(LocationManager.GPS_PROVIDER)
+        } catch (e: Exception) { false }
+    }
+
+    fun openLocationSettings(context: Context) {
+        try {
+            context.startActivity(
+                Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        } catch (e: Exception) {}
+    }
+
+    fun openAppSettings(context: Context) {
+        try {
+            context.startActivity(
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:" + context.packageName)
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        } catch (e: Exception) {}
+    }
 
     fun requestPermission(activity: Activity, requestCode: Int = 21) {
         if (Build.VERSION.SDK_INT >= 23) {

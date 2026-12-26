@@ -23,6 +23,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.Switch
+import android.widget.TextView
 import com.waqas.waterdelivery.data.ReportLogic
 import com.waqas.waterdelivery.data.WaterDriver
 import com.waqas.waterdelivery.data.WaterRemittance
@@ -96,6 +97,22 @@ class MainActivity : Activity() {
     private var deliveryPhotoBase64: String? = null
     private var pendingPhotoField: String? = null
     private var pendingPhotoOrderId: String? = null
+    private var broadcastStatusView: TextView? = null
+    private var broadcastOrder: WaterOrder? = null
+
+    // مؤشر بث حي يتجدد كل ثانية دون إعادة رسم الشاشة أو مس الخانات
+    private val broadcastTicker = object : Runnable {
+        override fun run() {
+            val view = broadcastStatusView
+            val order = broadcastOrder
+            if (view != null && order != null) {
+                val (text, color) = broadcastStatus(order)
+                view.text = text
+                view.setTextColor(color)
+            }
+            handler.postDelayed(this, 1_000L)
+        }
+    }
 
     private val poller = object : Runnable {
         override fun run() {
@@ -137,6 +154,7 @@ class MainActivity : Activity() {
             render()
         }, 1_500L)
         handler.postDelayed(poller, 8_000L)
+        handler.postDelayed(broadcastTicker, 1_000L)
     }
 
     override fun onNewIntent(intent: Intent?) {
@@ -153,6 +171,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         handler.removeCallbacks(poller)
+        handler.removeCallbacks(broadcastTicker)
         executor.shutdownNow()
         super.onDestroy()
     }
@@ -171,10 +190,21 @@ class MainActivity : Activity() {
         requestCode: Int, permissions: Array<out String>, grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == 21 && !LocationHelper.hasPermission(this)) {
-            toast("إذن الموقع لازم لمشاركة موقعك الحي أثناء التوصيل.")
+        if (requestCode == 21) {
+            if (LocationHelper.hasFinePermission(this)) {
+                toast("مُنح إذن الموقع الدقيق؛ اضغط خرج للتوصيل لبدء البث الحي.")
+                val order = myOrders.firstOrNull { it.id == selectedOrderId }
+                if (order != null &&
+                    (order.status == WaterOrder.STATUS_ON_THE_WAY ||
+                        order.status == WaterOrder.STATUS_ARRIVED)
+                ) {
+                    LocationShareService.start(this, order.id)
+                }
+            } else {
+                toast("البث متوقف: إذن الموقع الدقيق لازم ليراك العميل والأدمن.")
+            }
         }
-        render(background = true)
+        render()
     }
 
     @Deprecated("deprecated")
@@ -706,15 +736,20 @@ class MainActivity : Activity() {
             WaterOrder.STATUS_PICKED_UP -> renderDepartStep(content, order)
             WaterOrder.STATUS_ON_THE_WAY -> renderArriveStep(content, order)
             WaterOrder.STATUS_ARRIVED -> renderDeliverStep(content, order)
-            WaterOrder.STATUS_DELIVERED -> content.addFull(
+            WaterOrder.STATUS_DELIVERED -> {
+                LocationShareService.stop(this)
+                content.addFull(
                 text(
                     "✅ سُلّم هذا الطلب، وتوقفت مشاركة الموقع.",
                     17f, Palette.GREEN, bold = true, gravity = Gravity.CENTER
+                ))
+            }
+            WaterOrder.STATUS_CANCELLED -> {
+                LocationShareService.stop(this)
+                content.addFull(
+                    text("هذا الطلب ملغي، وتوقف بث الموقع.", 17f, Palette.RED, gravity = Gravity.CENTER)
                 )
-            )
-            WaterOrder.STATUS_CANCELLED -> content.addFull(
-                text("هذا الطلب ملغي.", 17f, Palette.RED, gravity = Gravity.CENTER)
-            )
+            }
             else -> content.addFull(
                 text(
                     "الطلب ما زال ${WaterLogic.statusLabel(order.status)} " +
@@ -846,10 +881,36 @@ class MainActivity : Activity() {
             "عند الضغط تبدأ مشاركة موقعك الحي، ويراك العميل والتحكم " +
                 "على الخريطة مباشرة حتى التسليم."
         )
-        content.addFull(primaryButton("🚚 خرج للتوصيل – بدء التتبع الحي") {
-            if (!LocationHelper.hasPermission(this)) {
-                LocationHelper.requestPermission(this)
-                toast("اسمح بإذن الموقع ثم اضغط مرة أخرى.")
+        content.addFull(primaryButton("🚚 خرج للتوصيل – بدء البث الحي") {
+            if (!LocationHelper.hasFinePermission(this)) {
+                AlertDialog.Builder(this)
+                    .setTitle("إذن الموقع الدقيق")
+                    .setMessage(
+                        "ليبث التطبيق موقعك في الوقت الفعلي ويرى العميل " +
+                            "والأدمن حركتك على الخريطة الداخلية أثناء " +
+                            "التوصيل فقط، اسمح بالموقع الدقيق عند الطلب."
+                    )
+                    .setPositiveButton("السماح بالموقع الدقيق") { _, _ ->
+                        LocationHelper.requestPermission(this)
+                    }
+                    .setNegativeButton("إعدادات التطبيق") { _, _ ->
+                        LocationHelper.openAppSettings(this)
+                    }
+                    .show()
+                return@primaryButton
+            }
+            if (!LocationHelper.isGpsEnabled(this)) {
+                AlertDialog.Builder(this)
+                    .setTitle("خدمة الموقع GPS مطفأة")
+                    .setMessage(
+                        "البث الحي متوقف حتى تفعّل خدمة الموقع GPS " +
+                            "في الهاتف، فلن يرى العميل والأدمن حركتك."
+                    )
+                    .setPositiveButton("فتح إعدادات الموقع") { _, _ ->
+                        LocationHelper.openLocationSettings(this)
+                    }
+                    .setNegativeButton("إلغاء", null)
+                    .show()
                 return@primaryButton
             }
             runTask(action = {
@@ -871,17 +932,69 @@ class MainActivity : Activity() {
         })
     }
 
-    private fun renderArriveStep(content: LinearLayout, order: WaterOrder) {
-        // إن أُعيد فتح التطبيق أو قُتلت الخدمة، استأنف مشاركة
-        // الموقع الحي لهذا الطلب دون انتظار ضغطة جديدة.
-        if (LocationHelper.hasPermission(this)) {
+
+    /** بطاقة مؤشر البث الحي ووقت آخر إرسال ناجح، بصدق عند التوقف. */
+    private fun renderBroadcastStatus(content: LinearLayout, order: WaterOrder) {
+        if (LocationHelper.hasFinePermission(this)) {
+            // استئناف تلقائي عند إعادة فتح خطوة التوصيل
             LocationShareService.start(this, order.id)
         }
+        val (statusText, statusColor) = broadcastStatus(order)
+        val view = text(statusText, 16f, statusColor, bold = true)
+        broadcastStatusView = view
+        broadcastOrder = order
+        val statusCard = card()
+        statusCard.addFull(view)
+        if (!LocationHelper.hasFinePermission(this)) {
+            statusCard.addFull(primaryButton("السماح بالموقع الدقيق") {
+                LocationHelper.requestPermission(this)
+            }, 8)
+            statusCard.addFull(softButton("إعدادات التطبيق") {
+                LocationHelper.openAppSettings(this)
+            }, 8)
+        } else if (!LocationHelper.isGpsEnabled(this)) {
+            statusCard.addFull(primaryButton("فتح إعدادات الموقع GPS") {
+                LocationHelper.openLocationSettings(this)
+            }, 8)
+        }
+        content.addView(statusCard)
+        content.addFull(space(8))
+    }
+
+    private fun broadcastStatus(order: WaterOrder): Pair<String, Int> {
+        val timeFormat = SimpleDateFormat("h:mm:ss a", Locale("ar"))
+        val serviceLast = if (
+            LocationShareService.activeOrderId(this) == order.id
+        ) LocationShareService.lastSuccessAt(this) else 0L
+        val last = maxOf(serviceLast, order.deliveryLocationAt)
+        val lastText = if (last > 0L) {
+            "\nآخر إرسال ناجح: ${timeFormat.format(Date(last))}"
+        } else ""
+        return when {
+            !LocationHelper.hasFinePermission(this) ->
+                "⚠️ بث موقعك متوقف: إذن الموقع الدقيق غير ممنوح، " +
+                    "فلن يرى العميل والأدمن حركتك.$lastText" to Palette.RED
+            !LocationHelper.isGpsEnabled(this) ->
+                "⚠️ بث موقعك متوقف: خدمة الموقع GPS مطفأة، " +
+                    "فلن يرى العميل والأدمن حركتك.$lastText" to Palette.RED
+            LocationShareService.status(this) ==
+                LocationShareService.STATUS_SEND_FAILED &&
+                LocationShareService.activeOrderId(this) == order.id ->
+                "⚠️ تعذر إرسال موقعك الآن، يعاد تلقائيًا كل 3 ثوانٍ.$lastText" to Palette.ORANGE
+            last > 0L && System.currentTimeMillis() - last <= 15_000L ->
+                "🔴 موقعك يُبث الآن LIVE للعميل والأدمن، وتظهر حركتك " +
+                    "في الوقت الفعلي.$lastText" to Palette.GREEN
+            else ->
+                "📍 جارٍ بدء بث موقعك الحي للعميل والأدمن…$lastText" to Palette.ORANGE
+        }
+    }
+
+    private fun renderArriveStep(content: LinearLayout, order: WaterOrder) {
         stepTitle(
             content, "الخطوة 4: في الطريق إلى العميل",
-            "موقعك الحي يُشارك الآن مع العميل والتحكم. تنقّل إلى موقع " +
-                "العميل، وعند وصولك أكّد الوصول."
+            "تنقّل إلى موقع العميل، وعند وصولك أكّد الوصول."
         )
+        renderBroadcastStatus(content, order)
         if (order.hasCustomerLocation) {
             content.addFull(primaryButton("🧭 ملاحة إلى موقع العميل") {
                 LocationHelper.openNavigation(
@@ -921,6 +1034,7 @@ class MainActivity : Activity() {
             "سلّم الأصناف، اطلب رمز تأكيد التسليم الظاهر في تطبيق " +
                 "العميل، حصّل المبلغ عند الاستلام، وصوّر التسليم إن أمكن."
         )
+        renderBroadcastStatus(content, order)
         val codeInput = bindInput(
             input("رمز تأكيد التسليم من العميل", numeric = true), confirmCodeInput
         ) { confirmCodeInput = it }
