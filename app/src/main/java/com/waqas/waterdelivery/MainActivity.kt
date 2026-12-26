@@ -23,7 +23,9 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.Switch
+import com.waqas.waterdelivery.data.ReportLogic
 import com.waqas.waterdelivery.data.WaterDriver
+import com.waqas.waterdelivery.data.WaterRemittance
 import com.waqas.waterdelivery.data.WaterLogic
 import com.waqas.waterdelivery.data.WaterOrder
 import com.waqas.waterdelivery.net.FirebaseClient
@@ -71,6 +73,8 @@ class MainActivity : Activity() {
     private var profile: WaterDriver? = null
     private var readyOrders: List<WaterOrder> = emptyList()
     private var myOrders: List<WaterOrder> = emptyList()
+    private var remittances: List<WaterRemittance> = emptyList()
+    private var remittancesError = false
     private var storeLat = 0.0
     private var storeLng = 0.0
     private var loadError: String? = null
@@ -309,12 +313,17 @@ class MainActivity : Activity() {
             try {
                 val ready = client.fetchReadyOrders()
                 val mine = client.fetchDriverOrders(client.uid)
+                var remitFailed = false
+                val fetchedRemittances = try { client.fetchMyRemittances() }
+                    catch (e: Exception) { remitFailed = true; emptyList() }
                 val store = try { client.fetchStoreLocation() }
                     catch (e: Exception) { null }
                 val fetchedProfile = client.fetchMyDriverProfile()
                 runOnUiThread {
                     readyOrders = ready
                     myOrders = mine
+                    remittances = fetchedRemittances
+                    remittancesError = remitFailed
                     if (fetchedProfile != null) profile = fetchedProfile
                     if (store != null) {
                         storeLat = store.first; storeLng = store.second
@@ -433,6 +442,7 @@ class MainActivity : Activity() {
                     listOf(
                         TAB_READY to "طلبات جاهزة (${readyOrders.size})",
                         TAB_MINE to "طلباتي (${myOrders.count { it.status != WaterOrder.STATUS_DELIVERED && it.status != WaterOrder.STATUS_CANCELLED }})",
+                        TAB_REPORTS to "حسابي المالي",
                         TAB_ACCOUNT to "حسابي"
                     ).forEach { (id, label) ->
                         val button = if (tab == id) primaryButton(label) {
@@ -444,6 +454,7 @@ class MainActivity : Activity() {
                     when (tab) {
                         TAB_READY -> renderOrderList(content, readyOrders, ready = true)
                         TAB_MINE -> renderOrderList(content, myOrders, ready = false)
+                        TAB_REPORTS -> renderReports(content)
                         else -> renderAccount(content)
                     }
                 }
@@ -961,6 +972,76 @@ class MainActivity : Activity() {
         })
     }
 
+
+    // ---------- حسابي المالي ----------
+
+    private fun renderReports(content: LinearLayout) {
+        content.addFull(text("حسابي المالي", 20f, Palette.DEEP, bold = true))
+        if (remittancesError) {
+            val warn = card()
+            warn.addFull(text(
+                "⚠️ سجل توريداتك غير متاح بعد: يحتاج نشر قواعد " +
+                    "Firestore الجديدة من المتصفح. ما حصّلته أدناه " +
+                    "محسوب من طلباتك المسلّمة، ويظهر ما ورّدته " +
+                    "وعجزك الدقيق فور نشر القواعد وتسجيل الإدارة " +
+                    "توريداتك.",
+                14f, Palette.RED))
+            content.addView(warn)
+        }
+        val today = ReportLogic.compute(
+            myOrders, remittances, false, System.currentTimeMillis())
+        val month = ReportLogic.compute(
+            myOrders, remittances, true, System.currentTimeMillis())
+        val balance = ReportLogic.driverBalance(
+            myOrders, remittances, client.uid)
+        fun summaryCard(title: String, r: com.waqas.waterdelivery.data.PeriodReport) {
+            val c = card()
+            c.addFull(text(title, 17f, Palette.DEEP, bold = true))
+            c.addFull(text(
+                "سلّمت: ${r.deliveredOrders.size} طلبًا • حصّلت: " +
+                    WaterLogic.formatPrice(r.collected) + " • ورّدت: " +
+                    WaterLogic.formatPrice(r.remitted),
+                15f, Palette.INK), 6)
+            c.addFull(text(
+                "رصيد الفترة/العجز: " + WaterLogic.formatPrice(r.unremitted),
+                15f, if (r.unremitted > 0.001) Palette.RED
+                else Palette.GREEN, bold = true), 4)
+            content.addView(c)
+        }
+        summaryCard("اليوم – " + ReportLogic.label(
+            false, System.currentTimeMillis()), today)
+        summaryCard("الشهر – " + ReportLogic.label(
+            true, System.currentTimeMillis()), month)
+        val total = card()
+        total.addFull(text("رصيدي التراكمي الكلي", 17f,
+            Palette.DEEP, bold = true))
+        total.addFull(text(
+            "كل ما حصّلته ناقص كل ما ورّدته للإدارة: " +
+                WaterLogic.formatPrice(balance),
+            16f, if (balance > 0.001) Palette.RED else Palette.GREEN,
+            bold = true), 6)
+        if (balance > 0.001) {
+            total.addFull(text(
+                "هذا المبلغ بعهدتك؛ ورّده للإدارة ليُسجَّل وينقص عجزك.",
+                14f, Palette.MUTED), 4)
+        }
+        content.addView(total)
+        val logCard = card()
+        logCard.addFull(text("سجل توريداتي", 17f, Palette.DEEP, bold = true))
+        if (remittances.isEmpty()) {
+            logCard.addFull(text("لا توريدات مسجلة بعد.",
+                15f, Palette.MUTED), 6)
+        }
+        remittances.take(30).forEach { r ->
+            logCard.addFull(text(
+                "• ${formatDate(r.createdAt)}: " +
+                    WaterLogic.formatPrice(r.amount) +
+                    if (r.note.isNotBlank()) " (${r.note})" else "",
+                14f, Palette.INK), 4)
+        }
+        content.addView(logCard)
+    }
+
     private fun renderAccount(content: LinearLayout) {
         content.addView(ImageView(this).apply {
             setImageResource(R.drawable.ic_launcher)
@@ -1052,6 +1133,7 @@ class MainActivity : Activity() {
         private const val TAB_READY = 0
         private const val TAB_MINE = 1
         private const val TAB_ACCOUNT = 2
+        private const val TAB_REPORTS = 3
         private const val STATE_LOADING = 0
         private const val STATE_SIGNED_OUT = 1
         private const val STATE_NO_PROFILE = 2
