@@ -75,6 +75,7 @@ class MainActivity : Activity() {
     private var storeLng = 0.0
     private var loadError: String? = null
     private var showSplash = true
+    private var stateCheckToken = 0
     private var selectedOrderId: String? = null
 
     // حالة خانات ثابتة لا يمسحها التحديث الدوري أثناء الكتابة
@@ -124,9 +125,12 @@ class MainActivity : Activity() {
         }
         render()
         checkState()
+        // انتهاء شاشة البداية رسمٌ أمامي حتمي لا يلغيه حارس النماذج:
+        // كان render(background = true) يُلغى لأن حالة غير المسجل تُعد
+        // نموذجًا مفتوحًا، فبقيت صفحة التصميم وحدها دون خانات دخول.
         handler.postDelayed({
             showSplash = false
-            render(background = true)
+            render()
         }, 1_500L)
         handler.postDelayed(poller, 8_000L)
     }
@@ -261,7 +265,16 @@ class MainActivity : Activity() {
             return
         }
         state = STATE_LOADING
+        loadError = null
         render()
+        // مهلة قصوى لفحص الجلسة: لا تبقى شاشة انتظار صامتة أبدًا
+        val checkToken = ++stateCheckToken
+        handler.postDelayed({
+            if (checkToken == stateCheckToken && state == STATE_LOADING) {
+                loadError = "تعذر الاتصال بالخادم. تحقق من الإنترنت ثم أعد المحاولة."
+                render()
+            }
+        }, 12_000L)
         executor.execute {
             try {
                 val fetched = client.fetchMyDriverProfile()
@@ -280,9 +293,10 @@ class MainActivity : Activity() {
                         refresh(silent = false)
                     }
                 }
-            } catch (e: FirebaseException) {
+            } catch (e: Exception) {
                 runOnUiThread {
                     loadError = e.message
+                        ?: "تعذر الاتصال بالخادم. تحقق من الإنترنت ثم أعد المحاولة."
                     state = STATE_SIGNED_OUT
                     render()
                 }
@@ -391,9 +405,18 @@ class MainActivity : Activity() {
         root.addView(titleBar)
         val content = column()
         when (state) {
-            STATE_LOADING -> content.addFull(
-                text("جارٍ التحقق من الحساب…", 16f, Palette.MUTED, gravity = Gravity.CENTER)
-            )
+            STATE_LOADING -> {
+                content.addFull(
+                    text("جارٍ التحقق من الحساب…", 16f, Palette.MUTED, gravity = Gravity.CENTER)
+                )
+                if (loadError != null) {
+                    content.addFull(
+                        text(loadError!!, 15f, Palette.RED, gravity = Gravity.CENTER), 12
+                    )
+                    content.addFull(primaryButton("إعادة المحاولة") { checkState() }, 14)
+                    content.addFull(softButton("تسجيل الخروج", Palette.RED) { signOut() }, 10)
+                }
+            }
             STATE_SIGNED_OUT -> renderAuth(content)
             STATE_NO_PROFILE -> renderCompleteProfile(content)
             STATE_WAITING -> renderWaiting(content)
