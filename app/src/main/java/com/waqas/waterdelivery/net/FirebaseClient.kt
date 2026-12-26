@@ -268,7 +268,10 @@ class FirebaseClient(context: Context) {
     }
 
     /** يسجل/يحدّث ملف موظف التوصيل دون المساس باعتماده. */
-    fun saveDriverProfile(name: String, phone: String) {
+    fun saveDriverProfile(
+        name: String, phone: String, email: String = this.email,
+        nationalId: String = "", photo: String = ""
+    ) {
         ensureFreshToken()
         val now = System.currentTimeMillis()
         val existing = getDocumentOrNull("water_drivers", uid)
@@ -279,7 +282,7 @@ class FirebaseClient(context: Context) {
                     "name" to name, "phone" to phone, "email" to email,
                     "approved" to false, "available" to true,
                     "lat" to 0.0, "lng" to 0.0, "locationAt" to 0L,
-                    "nationalId" to "", "photo" to "",
+                    "nationalId" to nationalId, "photo" to photo,
                     "online" to false, "lastSeenAt" to 0L,
                     "createdAt" to now, "updatedAt" to now
                 )
@@ -289,7 +292,8 @@ class FirebaseClient(context: Context) {
                 "water_drivers", uid,
                 mapOf(
                     "name" to name, "phone" to phone,
-                    "email" to email, "updatedAt" to now
+                    "email" to email, "nationalId" to nationalId,
+                    "photo" to photo, "updatedAt" to now
                 )
             )
         }

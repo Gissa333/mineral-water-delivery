@@ -105,6 +105,8 @@ class MainActivity : Activity() {
     private var profileNationalId = ""
     private var profilePhoto = ""
     private var profileLoaded = false
+    private var profileStatus: String? = null
+    private var showProfileWhileWaiting = false
 
     // نبض حضور كل 30 ثانية ما دام مفتاح الاتصال مفتوحًا ومعتمدًا؛
     // انقطاعه 90 ثانية يجعل الأدمن يراه غير متصل ويختفي من الإسناد
@@ -238,11 +240,12 @@ class MainActivity : Activity() {
                 executor.execute {
                     val encoded = ProfileImage.encodeUri(this, uri)
                     runOnUiThread {
-                        if (encoded != null) {
-                            profilePhoto = encoded
-                            toast("أُرفقت صورة البروفايل؛ اضغط حفظ الملف الشخصي.")
-                        } else toast("تعذر قراءة الصورة المختارة.")
-                        render()
+                        if (encoded != null) onProfilePhotoChosen(encoded)
+                        else {
+                            profileStatus = "تعذر قراءة الصورة المختارة؛ جرّب صورة أخرى."
+                            toast(profileStatus!!)
+                            render()
+                        }
                     }
                 }
             }
@@ -252,8 +255,9 @@ class MainActivity : Activity() {
             @Suppress("DEPRECATION")
             val bitmap = data?.extras?.get("data") as? Bitmap
             if (bitmap != null && pendingPhotoField == "profilePhoto") {
-                profilePhoto = ProfileImage.encodeBitmap(bitmap)
-                toast("أُرفقت صورة البروفايل؛ اضغط حفظ الملف الشخصي.")
+                onProfilePhotoChosen(ProfileImage.encodeBitmap(bitmap))
+                pendingPhotoField = null
+                return
             } else if (bitmap != null) {
                 val encoded = encodePhoto(bitmap)
                 if (pendingPhotoField == "pickupPhoto") {
@@ -329,7 +333,9 @@ class MainActivity : Activity() {
     }
 
     private fun formOpen(): Boolean =
-        state == STATE_SIGNED_OUT || selectedOrderId != null
+        state == STATE_SIGNED_OUT || state == STATE_NO_PROFILE ||
+            state == STATE_WAITING || selectedOrderId != null ||
+            (state == STATE_APPROVED && tab == TAB_PROFILE)
 
     // ---------- الحالة والبيانات ----------
 
@@ -507,7 +513,8 @@ class MainActivity : Activity() {
             }
             STATE_SIGNED_OUT -> renderAuth(content)
             STATE_NO_PROFILE -> renderCompleteProfile(content)
-            STATE_WAITING -> renderWaiting(content)
+            STATE_WAITING -> if (showProfileWhileWaiting) renderProfile(content)
+                else renderWaiting(content)
             else -> {
                 val selected = (readyOrders + myOrders)
                     .firstOrNull { it.id == selectedOrderId }
@@ -629,27 +636,38 @@ class MainActivity : Activity() {
     }
 
     private fun renderCompleteProfile(content: LinearLayout) {
+        if (!profileLoaded) {
+            profileName = authName
+            profilePhone = authPhone
+            profileEmail = authEmail.ifBlank { client.email }
+            profileLoaded = true
+        }
         content.addFull(
-            text("أكمل بيانات موظف التوصيل", 20f, Palette.DEEP, bold = true)
+            text("ملفي الشخصي", 20f, Palette.DEEP, bold = true)
         )
-        val nameInput = bindInput(input("الاسم الكامل"), authName) { authName = it }
-        val phoneInput = bindInput(
-            input("رقم الجوال", numeric = true), authPhone
-        ) { authPhone = it }
-        content.addFull(nameInput, 12)
-        content.addFull(phoneInput, 8)
-        content.addFull(primaryButton("حفظ وطلب الاعتماد") {
-            if (nameInput.text.isBlank() || phoneInput.text.isBlank()) {
-                toast("أكمل الاسم ورقم الجوال.")
+        content.addFull(text(
+            "أدخل صورتك واسمك ورقم هويتك وهاتفك وبريدك، ثم احفظ لطلب الاعتماد.",
+            15f, Palette.MUTED), 6)
+        renderProfilePhotoEditor(content)
+        renderProfileFields(content)
+        if (profileStatus != null) content.addFull(
+            text(profileStatus!!, 15f, Palette.BLUE, bold = true,
+                gravity = Gravity.CENTER), 10)
+        content.addFull(primaryButton("💾 حفظ الملف الشخصي وطلب الاعتماد") {
+            harvestInputs()
+            val error = com.waqas.waterdelivery.data.ProfileLogic.validate(
+                profileName, profilePhone, profileEmail, profileNationalId)
+            if (error != null) {
+                profileStatus = error; toast(error); render()
                 return@primaryButton
             }
             runTask(action = {
                 client.saveDriverProfile(
-                    nameInput.text.toString().trim(),
-                    phoneInput.text.toString().trim()
+                    profileName.trim(), profilePhone.trim(),
+                    profileEmail.trim(), profileNationalId.trim(), profilePhoto
                 )
-                "حُفظت بياناتك، وبانتظار اعتماد التحكم."
-            }, onSuccess = { checkState() })
+                "حُفظ ملفك الشخصي كاملًا، وبانتظار اعتماد التحكم."
+            }, onSuccess = { profileLoaded = false; checkState() })
         }, 14)
         content.addFull(softButton("تسجيل الخروج", Palette.RED) { signOut() }, 10)
     }
@@ -677,7 +695,10 @@ class MainActivity : Activity() {
                 16f, Palette.INK, gravity = Gravity.CENTER
             ), 10
         )
-        content.addFull(primaryButton("تحقق من الاعتماد الآن") { checkState() }, 16)
+        content.addFull(primaryButton("👤 ملفي الشخصي: الصورة والهوية والهاتف") {
+            showProfileWhileWaiting = true; render()
+        }, 16)
+        content.addFull(softButton("تحقق من الاعتماد الآن") { checkState() }, 10)
         content.addFull(softButton("تسجيل الخروج", Palette.RED) { signOut() }, 10)
     }
 
@@ -1248,6 +1269,128 @@ class MainActivity : Activity() {
         }
     }
 
+    /** اختيار صورة البروفايل من المعرض أو الكاميرا. */
+    private fun chooseProfilePhoto() {
+        AlertDialog.Builder(this)
+            .setTitle("صورة البروفايل")
+            .setItems(arrayOf("🖼️ اختيار من المعرض", "📷 تصوير بالكاميرا")) { _, which ->
+                if (which == 0) {
+                    try {
+                        @Suppress("DEPRECATION")
+                        startActivityForResult(
+                            Intent(Intent.ACTION_GET_CONTENT).apply {
+                                type = "image/*"
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                            },
+                            REQUEST_PROFILE_GALLERY
+                        )
+                    } catch (e: Exception) {
+                        profileStatus = "المعرض غير متاح في هذا الهاتف."
+                        toast(profileStatus!!); render()
+                    }
+                } else takePhoto("profilePhoto", "")
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
+    /** صورة مختارة: معاينة فورية وحفظ فوري إن وجد ملف المندوب. */
+    private fun onProfilePhotoChosen(encoded: String) {
+        harvestInputs()
+        profilePhoto = encoded
+        if (profile == null) {
+            profileStatus = "أُرفقت الصورة؛ اضغط حفظ الملف الشخصي لتثبيتها."
+            toast(profileStatus!!); render(); return
+        }
+        saveProfileNow("حُفظت صورة البروفايل وتظهر الآن عند الأدمن.")
+    }
+
+    private fun saveProfileNow(successMessage: String) {
+        harvestInputs()
+        val error = com.waqas.waterdelivery.data.ProfileLogic.validate(
+            profileName, profilePhone, profileEmail, profileNationalId)
+        if (error != null) {
+            profileStatus = error; toast(error); render(); return
+        }
+        profileStatus = "جارٍ حفظ الملف الشخصي…"; render()
+        executor.execute {
+            try {
+                client.updateMyProfile(
+                    profileName.trim(), profilePhone.trim(),
+                    profileEmail.trim(), profileNationalId.trim(), profilePhoto
+                )
+                val fetched = client.fetchMyDriverProfile()
+                runOnUiThread {
+                    if (fetched != null) profile = fetched
+                    profileLoaded = false
+                    profileStatus = "✅ $successMessage"
+                    toast(successMessage); render()
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    profileStatus = "تعذر الحفظ: " +
+                        (e.message ?: "تحقق من الإنترنت ثم أعد المحاولة.")
+                    toast(profileStatus!!); render()
+                }
+            }
+        }
+    }
+
+    private fun renderProfilePhotoEditor(content: LinearLayout) {
+        content.addFull(space(8))
+        val photoView = ImageView(this).apply {
+            setImageResource(R.drawable.ic_launcher)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            layoutParams = LinearLayout.LayoutParams(dp(170), dp(170)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+            }
+            isClickable = true
+            contentDescription = "صورة البروفايل، اضغط لتغييرها"
+            setOnClickListener { chooseProfilePhoto() }
+        }
+        if (profilePhoto.isNotBlank()) ProfileImage.loadInto(profilePhoto, photoView)
+        content.addView(photoView)
+        content.addFull(text(
+            "اضغط على الصورة نفسها لتغييرها", 14f, Palette.MUTED,
+            gravity = Gravity.CENTER), 6)
+        content.addFull(primaryButton("📷 تغيير صورة البروفايل") {
+            chooseProfilePhoto()
+        }, 8)
+        if (profilePhoto.isNotBlank()) {
+            content.addFull(softButton("إزالة صورة البروفايل", Palette.RED) {
+                harvestInputs(); profilePhoto = ""
+                if (profile == null) {
+                    profileStatus = "أُزيلت الصورة؛ اضغط حفظ الملف الشخصي."
+                    render()
+                } else saveProfileNow("أُزيلت صورة البروفايل وحُفظ التغيير.")
+            }, 8)
+        }
+    }
+
+    private fun labeledField(
+        content: LinearLayout, label: String, field: EditText
+    ) {
+        content.addFull(text(label, 15f, Palette.DEEP, bold = true), 10)
+        content.addFull(field, 4)
+    }
+
+    private fun renderProfileFields(content: LinearLayout) {
+        labeledField(content, "الاسم الكامل",
+            bindInput(input("اكتب اسمك الكامل"), profileName) { profileName = it })
+        labeledField(content, "رقم الهوية",
+            bindInput(input("اكتب رقم الهوية", numeric = true),
+                profileNationalId) { profileNationalId = it })
+        labeledField(content, "رقم الهاتف",
+            bindInput(input("اكتب رقم الهاتف", numeric = true),
+                profilePhone) { profilePhone = it })
+        labeledField(content, "البريد الإلكتروني",
+            bindInput(input("اكتب البريد الإلكتروني"),
+                profileEmail) { profileEmail = it })
+        content.addFull(text(
+            "رقم الهوية وصورتك لا يظهران إلا لك وللأدمن.",
+            14f, Palette.MUTED, gravity = Gravity.CENTER), 8)
+    }
+
     private fun renderProfile(content: LinearLayout) {
         val me = profile
         if (!profileLoaded && me != null) {
@@ -1258,36 +1401,13 @@ class MainActivity : Activity() {
             profilePhoto = me.photo
             profileLoaded = true
         }
-        content.addFull(text("ملفي الشخصي", 20f, Palette.DEEP, bold = true))
-        content.addFull(space(8))
-        val photoView = ImageView(this).apply {
-            setImageResource(R.drawable.ic_launcher)
-            scaleType = ImageView.ScaleType.CENTER_CROP
-            layoutParams = LinearLayout.LayoutParams(dp(150), dp(150)).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-            }
+        if (state == STATE_WAITING) {
+            content.addFull(softButton("← رجوع") {
+                showProfileWhileWaiting = false; render()
+            })
         }
-        if (profilePhoto.isNotBlank()) ProfileImage.loadInto(profilePhoto, photoView)
-        content.addView(photoView)
-        content.addFull(space(8))
-        content.addFull(softButton("🖼️ صورة بروفايل من المعرض") {
-            try {
-                @Suppress("DEPRECATION")
-                startActivityForResult(
-                    Intent(Intent.ACTION_GET_CONTENT).apply { type = "image/*" },
-                    REQUEST_PROFILE_GALLERY
-                )
-            } catch (e: Exception) { toast("المعرض غير متاح في هذا الهاتف.") }
-        })
-        content.addFull(softButton("📷 تصوير صورة بروفايل") {
-            takePhoto("profilePhoto", "")
-        }, 8)
-        if (profilePhoto.isNotBlank()) {
-            content.addFull(softButton("إزالة صورة البروفايل", Palette.RED) {
-                profilePhoto = ""
-                render()
-            }, 8)
-        }
+        content.addFull(text("ملفي الشخصي", 20f, Palette.DEEP, bold = true), 8)
+        renderProfilePhotoEditor(content)
         content.addFull(space(10))
         content.addFull(onlineSwitch())
         content.addFull(
@@ -1299,30 +1419,14 @@ class MainActivity : Activity() {
                 if (isOnlineSwitchOn()) Palette.GREEN else Palette.MUTED
             ), 6
         )
-        content.addFull(space(10))
-        content.addFull(bindInput(input("الاسم الكامل"), profileName) { profileName = it })
-        content.addFull(bindInput(input("رقم الجوال", numeric = true), profilePhone) { profilePhone = it }, 8)
-        content.addFull(bindInput(input("البريد الإلكتروني"), profileEmail) { profileEmail = it }, 8)
-        content.addFull(bindInput(input("رقم الهوية", numeric = true), profileNationalId) { profileNationalId = it }, 8)
-        content.addFull(
-            text(
-                "رقم الهوية وصورتك لا يظهران إلا لك وللأدمن.",
-                14f, Palette.MUTED, gravity = Gravity.CENTER
-            ), 6
-        )
+        renderProfileFields(content)
+        if (profileStatus != null) content.addFull(
+            text(profileStatus!!, 15f, Palette.BLUE, bold = true,
+                gravity = Gravity.CENTER), 10)
         content.addFull(primaryButton("💾 حفظ الملف الشخصي") {
-            if (profileName.isBlank() || profilePhone.isBlank()) {
-                toast("أدخل الاسم ورقم الجوال أولًا.")
-                return@primaryButton
-            }
-            runTask(action = {
-                client.updateMyProfile(
-                    profileName.trim(), profilePhone.trim(),
-                    profileEmail.trim(), profileNationalId.trim(), profilePhoto
-                )
-                "حُفظ ملفك الشخصي."
-            }, onSuccess = { profileLoaded = false; refresh(false) })
+            saveProfileNow("حُفظ ملفك الشخصي كاملًا.")
         }, 12)
+        content.addFull(space(24))
     }
 
     private fun renderAccount(content: LinearLayout) {
@@ -1331,12 +1435,18 @@ class MainActivity : Activity() {
             profile?.photo?.takeIf { it.isNotBlank() }?.let {
                 ProfileImage.loadInto(it, this)
             }
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            scaleType = ImageView.ScaleType.CENTER_CROP
             layoutParams = LinearLayout.LayoutParams(dp(150), dp(150)).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
             }
+            isClickable = true
+            contentDescription = "صورة البروفايل، اضغط لتعديلها"
+            setOnClickListener { tab = TAB_PROFILE; render() }
         })
         content.addFull(space(8))
+        content.addFull(primaryButton("👤 تعديل ملفي الشخصي والصورة") {
+            tab = TAB_PROFILE; render()
+        })
         content.addFull(
             text(
                 profile?.name ?: "موظف التوصيل", 20f, Palette.DEEP,

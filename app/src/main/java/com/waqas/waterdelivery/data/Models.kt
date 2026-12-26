@@ -469,3 +469,29 @@ object ReportLogic {
         return b.toString()
     }
 }
+
+/** منطق الملف الشخصي للمندوب: حقول قابلة للإدخال والحفظ والتحقق. */
+object ProfileLogic {
+    val FIELDS = listOf("name", "nationalId", "phone", "email", "photo")
+
+    fun validate(
+        name: String, phone: String, email: String, nationalId: String
+    ): String? = when {
+        name.isBlank() -> "أدخل الاسم الكامل أولًا."
+        nationalId.isBlank() -> "أدخل رقم الهوية أولًا."
+        nationalId.trim().length > 30 -> "رقم الهوية أطول من المسموح."
+        phone.isBlank() -> "أدخل رقم الهاتف أولًا."
+        phone.count { it.isDigit() } < 7 -> "رقم الهاتف غير مكتمل."
+        email.isBlank() || "@" !in email -> "أدخل بريدًا إلكترونيًا صحيحًا."
+        else -> null
+    }
+
+    fun fieldMap(
+        name: String, phone: String, email: String,
+        nationalId: String, photo: String
+    ): Map<String, String> = mapOf(
+        "name" to name.trim(), "phone" to phone.trim(),
+        "email" to email.trim(), "nationalId" to nationalId.trim(),
+        "photo" to photo
+    )
+}

@@ -7,6 +7,7 @@ import com.waqas.waterdelivery.data.WaterRemittance
 import com.waqas.waterdelivery.data.WaterOrder
 import com.waqas.waterdelivery.data.WaterDriver
 import com.waqas.waterdelivery.data.WaterProduct
+import com.waqas.waterdelivery.data.ProfileLogic
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -145,5 +146,25 @@ class WaterLogicTest {
             ReportLogic.driverBalance(orders, settled, "d1"), 0.001)
         assertTrue(ReportLogic.csvReport(r, "اليوم").contains("إجمالي العجز,50.0"))
         assertTrue(ReportLogic.textReport(r, "اليوم").contains("مندوب"))
+    }
+
+    @Test
+    fun driverProfileFieldsEditableAndValidated() {
+        assertEquals(
+            listOf("name", "nationalId", "phone", "email", "photo"),
+            ProfileLogic.FIELDS)
+        assertNull(ProfileLogic.validate(
+            "مندوب", "0500000000", "a@b.com", "1234567890"))
+        assertNotNull(ProfileLogic.validate("", "0500000000", "a@b.com", "1"))
+        assertNotNull(ProfileLogic.validate("مندوب", "0500000000", "a@b.com", ""))
+        assertNotNull(ProfileLogic.validate("مندوب", "", "a@b.com", "1"))
+        assertNotNull(ProfileLogic.validate("مندوب", "0500000000", "bad", "1"))
+        val map = ProfileLogic.fieldMap(
+            " مندوب ", " 0500000000 ", " a@b.com ", " 123 ",
+            "data:image/jpeg;base64,AAAA")
+        assertEquals("مندوب", map["name"])
+        assertEquals("123", map["nationalId"])
+        assertEquals("0500000000", map["phone"])
+        assertTrue(map["photo"]!!.startsWith("data:image/"))
     }
 }
