@@ -855,10 +855,10 @@ class MainActivity : Activity() {
             content.addFull(space(8))
         }
         if (order.hasCustomerLocation) {
-            content.addFull(softButton("معاينة موقع العميل في الخرائط") {
-                LocationHelper.openMaps(
-                    this, order.customerLat, order.customerLng,
-                    "موقع ${order.customerName}"
+            content.addFull(softButton("🗺️ معاينة موقع العميل على الخريطة الداخلية") {
+                startActivity(
+                    Intent(this, TrackingActivity::class.java)
+                        .putExtra(TrackingActivity.EXTRA_ORDER_ID, order.id)
                 )
             })
             content.addFull(space(8))
@@ -899,9 +899,13 @@ class MainActivity : Activity() {
                 "ثم صوّر الاستلام وأكّد."
         )
         if (storeLat != 0.0 || storeLng != 0.0) {
-            content.addFull(primaryButton("🧭 ملاحة إلى المتجر / المخزن") {
-                LocationHelper.openNavigation(
-                    this, storeLat, storeLng, "متجر مياه وقاص"
+            content.addFull(primaryButton("🗺️ موقع المتجر / المخزن على الخريطة الداخلية") {
+                startActivity(
+                    Intent(this, TrackingActivity::class.java)
+                        .putExtra(TrackingActivity.EXTRA_ORDER_ID, order.id)
+                        .putExtra(TrackingActivity.EXTRA_TARGET_LAT, storeLat)
+                        .putExtra(TrackingActivity.EXTRA_TARGET_LNG, storeLng)
+                        .putExtra(TrackingActivity.EXTRA_TARGET_LABEL, "متجر مياه وقاص")
                 )
             })
             content.addFull(space(8))
@@ -1082,10 +1086,10 @@ class MainActivity : Activity() {
         )
         renderBroadcastStatus(content, order)
         if (order.hasCustomerLocation) {
-            content.addFull(primaryButton("🧭 ملاحة إلى موقع العميل") {
-                LocationHelper.openNavigation(
-                    this, order.customerLat, order.customerLng,
-                    "موقع ${order.customerName}"
+            content.addFull(primaryButton("🗺️ موقع العميل على الخريطة الداخلية LIVE") {
+                startActivity(
+                    Intent(this, TrackingActivity::class.java)
+                        .putExtra(TrackingActivity.EXTRA_ORDER_ID, order.id)
                 )
             })
             content.addFull(space(8))
