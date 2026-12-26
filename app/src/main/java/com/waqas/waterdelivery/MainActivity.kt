@@ -861,6 +861,11 @@ class MainActivity : Activity() {
     }
 
     private fun renderArriveStep(content: LinearLayout, order: WaterOrder) {
+        // إن أُعيد فتح التطبيق أو قُتلت الخدمة، استأنف مشاركة
+        // الموقع الحي لهذا الطلب دون انتظار ضغطة جديدة.
+        if (LocationHelper.hasPermission(this)) {
+            LocationShareService.start(this, order.id)
+        }
         stepTitle(
             content, "الخطوة 4: في الطريق إلى العميل",
             "موقعك الحي يُشارك الآن مع العميل والتحكم. تنقّل إلى موقع " +

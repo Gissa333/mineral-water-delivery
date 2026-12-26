@@ -13,7 +13,9 @@ import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import com.waqas.waterdelivery.MainActivity
 import com.waqas.waterdelivery.R
 import com.waqas.waterdelivery.net.FirebaseClient
@@ -33,34 +35,78 @@ class LocationShareService : Service() {
     private var orderId: String = ""
     private var lastSentAt = 0L
     private var manager: LocationManager? = null
+    private var lastLocation: Location? = null
+    private var sending = false
+    private val handler = Handler(Looper.getMainLooper())
+
+    // نبض دوري: حتى لو لم يتحرك الهاتف 5 أمتار، تُعاد كتابة آخر
+    // إحداثيات مع وقت جديد كل 5 ثوانٍ، فيرى العميل أن التتبع حي
+    // ولا تتجمد العلامة ووقت آخر تحديث أثناء الوقوف.
+    private val heartbeat = object : Runnable {
+        override fun run() {
+            lastLocation?.let { sendLocation(it, force = true) }
+                ?: refreshLastKnown()
+            handler.postDelayed(this, 5_000L)
+        }
+    }
+
+    private fun sendLocation(location: Location, force: Boolean = false) {
+        lastLocation = location
+        val now = System.currentTimeMillis()
+        if (!force && now - lastSentAt < 3_000L) return
+        if (sending) return
+        sending = true
+        lastSentAt = now
+        val lat = location.latitude
+        val lng = location.longitude
+        val currentOrder = orderId
+        executor.execute {
+            try {
+                val client = FirebaseClient(this@LocationShareService)
+                if (client.isSignedIn) {
+                    // الطلب أولًا لأنه ما يقرأه العميل والتحكم؛ فشل
+                    // تحديث ملف الموظف لا يجوز أن يمنع وصول الموقع.
+                    if (currentOrder.isNotBlank()) {
+                        try {
+                            client.patchOrder(
+                                currentOrder,
+                                mapOf(
+                                    "deliveryLat" to lat,
+                                    "deliveryLng" to lng,
+                                    "deliveryLocationAt" to now
+                                )
+                            )
+                        } catch (e: Exception) {}
+                    }
+                    try { client.updateDriverLocation(lat, lng) } catch (e: Exception) {}
+                }
+            } catch (e: Exception) {
+                // النبض التالي بعد 5 ثوانٍ
+            } finally {
+                sending = false
+            }
+        }
+    }
+
+    private fun refreshLastKnown() {
+        val lm = manager ?: return
+        if (!LocationHelper.hasPermission(this)) return
+        try {
+            val best = listOf(
+                LocationManager.GPS_PROVIDER,
+                LocationManager.NETWORK_PROVIDER,
+                LocationManager.PASSIVE_PROVIDER
+            ).mapNotNull { provider ->
+                @Suppress("MissingPermission")
+                try { lm.getLastKnownLocation(provider) } catch (e: Exception) { null }
+            }.maxByOrNull { it.time }
+            if (best != null) sendLocation(best, force = true)
+        } catch (e: SecurityException) {}
+    }
 
     private val listener = object : LocationListener {
         override fun onLocationChanged(location: Location) {
-            val now = System.currentTimeMillis()
-            if (now - lastSentAt < 4_000L) return
-            lastSentAt = now
-            val lat = location.latitude
-            val lng = location.longitude
-            val currentOrder = orderId
-            executor.execute {
-                try {
-                    val client = FirebaseClient(this@LocationShareService)
-                    if (!client.isSignedIn) return@execute
-                    client.updateDriverLocation(lat, lng)
-                    if (currentOrder.isNotBlank()) {
-                        client.patchOrder(
-                            currentOrder,
-                            mapOf(
-                                "deliveryLat" to lat,
-                                "deliveryLng" to lng,
-                                "deliveryLocationAt" to now
-                            )
-                        )
-                    }
-                } catch (e: Exception) {
-                    // التحديث التالي بعد بضع ثوانٍ
-                }
-            }
+            sendLocation(location)
         }
         @Deprecated("deprecated")
         override fun onStatusChanged(p: String?, s: Int, e: Bundle?) {}
@@ -88,6 +134,8 @@ class LocationShareService : Service() {
         }
         orderId = intent?.getStringExtra(EXTRA_ORDER_ID) ?: orderId
         startListening()
+        handler.removeCallbacks(heartbeat)
+        handler.post(heartbeat)
         return START_STICKY
     }
 
@@ -97,19 +145,22 @@ class LocationShareService : Service() {
         val lm = manager ?: return
         try {
             listOf(
-                LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER
+                LocationManager.GPS_PROVIDER,
+                LocationManager.NETWORK_PROVIDER,
+                LocationManager.PASSIVE_PROVIDER
             ).filter { lm.isProviderEnabled(it) }.forEach { provider ->
+                // دون حد أدنى للمسافة: الوقوف لا يوقف التحديث.
                 @Suppress("MissingPermission")
-                lm.requestLocationUpdates(provider, 5_000L, 5f, listener)
-                @Suppress("MissingPermission")
-                lm.getLastKnownLocation(provider)?.let { listener.onLocationChanged(it) }
+                lm.requestLocationUpdates(provider, 3_000L, 0f, listener)
             }
+            refreshLastKnown()
         } catch (e: SecurityException) {
             // إذن الموقع غير ممنوح
         }
     }
 
     override fun onDestroy() {
+        handler.removeCallbacks(heartbeat)
         try { manager?.removeUpdates(listener) } catch (e: Exception) {}
         executor.shutdownNow()
         super.onDestroy()
