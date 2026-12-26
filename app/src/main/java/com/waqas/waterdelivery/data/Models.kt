@@ -80,8 +80,21 @@ data class WaterDriver(
     val lng: Double = 0.0,
     val locationAt: Long = 0L,
     val createdAt: Long = 0L,
-    val updatedAt: Long = 0L
-)
+    val updatedAt: Long = 0L,
+    // ملف شخصي وحضور: رقم الهوية حساس، لا يقرأه إلا المندوب والأدمن
+    val nationalId: String = "",
+    val photo: String = "",
+    val online: Boolean = false,
+    val lastSeenAt: Long = 0L
+) {
+    /** متصل الآن فعلًا: المفتاح مفتوح ونبض الحضور حديث. */
+    fun isOnlineNow(now: Long = System.currentTimeMillis()): Boolean =
+        online && lastSeenAt > 0L && now - lastSeenAt <= ONLINE_WINDOW_MS
+
+    companion object {
+        const val ONLINE_WINDOW_MS = 90_000L
+    }
+}
 
 /** سطر في سلة الشراء. */
 data class CartLine(val product: WaterProduct, var quantity: Int)

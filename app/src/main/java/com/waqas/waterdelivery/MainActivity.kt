@@ -35,6 +35,7 @@ import com.waqas.waterdelivery.notify.LocationShareService
 import com.waqas.waterdelivery.notify.OrderAlerts
 import com.waqas.waterdelivery.notify.ReadyWatchService
 import com.waqas.waterdelivery.ui.LocationHelper
+import com.waqas.waterdelivery.ui.ProfileImage
 import com.waqas.waterdelivery.ui.Palette
 import com.waqas.waterdelivery.ui.addFull
 import com.waqas.waterdelivery.ui.addWeighted
@@ -98,6 +99,25 @@ class MainActivity : Activity() {
     private var pendingPhotoField: String? = null
     private var pendingPhotoOrderId: String? = null
     private var broadcastStatusView: TextView? = null
+    private var profileName = ""
+    private var profilePhone = ""
+    private var profileEmail = ""
+    private var profileNationalId = ""
+    private var profilePhoto = ""
+    private var profileLoaded = false
+
+    // نبض حضور كل 30 ثانية ما دام مفتاح الاتصال مفتوحًا ومعتمدًا؛
+    // انقطاعه 90 ثانية يجعل الأدمن يراه غير متصل ويختفي من الإسناد
+    private val presenceTicker = object : Runnable {
+        override fun run() {
+            if (state == STATE_APPROVED && isOnlineSwitchOn()) {
+                executor.execute {
+                    try { client.heartbeatPresence() } catch (e: Exception) {}
+                }
+            }
+            handler.postDelayed(this, 30_000L)
+        }
+    }
     private var broadcastOrder: WaterOrder? = null
 
     // مؤشر بث حي يتجدد كل ثانية دون إعادة رسم الشاشة أو مس الخانات
@@ -155,6 +175,7 @@ class MainActivity : Activity() {
         }, 1_500L)
         handler.postDelayed(poller, 8_000L)
         handler.postDelayed(broadcastTicker, 1_000L)
+        handler.postDelayed(presenceTicker, 5_000L)
     }
 
     override fun onNewIntent(intent: Intent?) {
@@ -172,6 +193,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         handler.removeCallbacks(poller)
         handler.removeCallbacks(broadcastTicker)
+        handler.removeCallbacks(presenceTicker)
         executor.shutdownNow()
         super.onDestroy()
     }
@@ -210,10 +232,29 @@ class MainActivity : Activity() {
     @Deprecated("deprecated")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_PROFILE_GALLERY && resultCode == RESULT_OK) {
+            val uri = data?.data
+            if (uri != null) {
+                executor.execute {
+                    val encoded = ProfileImage.encodeUri(this, uri)
+                    runOnUiThread {
+                        if (encoded != null) {
+                            profilePhoto = encoded
+                            toast("أُرفقت صورة البروفايل؛ اضغط حفظ الملف الشخصي.")
+                        } else toast("تعذر قراءة الصورة المختارة.")
+                        render()
+                    }
+                }
+            }
+            return
+        }
         if (requestCode == REQUEST_PHOTO && resultCode == RESULT_OK) {
             @Suppress("DEPRECATION")
             val bitmap = data?.extras?.get("data") as? Bitmap
-            if (bitmap != null) {
+            if (bitmap != null && pendingPhotoField == "profilePhoto") {
+                profilePhoto = ProfileImage.encodeBitmap(bitmap)
+                toast("أُرفقت صورة البروفايل؛ اضغط حفظ الملف الشخصي.")
+            } else if (bitmap != null) {
                 val encoded = encodePhoto(bitmap)
                 if (pendingPhotoField == "pickupPhoto") {
                     pickupPhotoBase64 = encoded
@@ -389,6 +430,14 @@ class MainActivity : Activity() {
     private fun signOut() {
         ReadyWatchService.stop(this)
         LocationShareService.stop(this)
+        setOnlineSwitch(false)
+        executor.execute {
+            try { client.setPresence(false) } catch (e: Exception) {}
+            runOnUiThread { finishSignOut() }
+        }
+    }
+
+    private fun finishSignOut() {
         client.signOut()
         profile = null
         readyOrders = emptyList()
@@ -470,9 +519,10 @@ class MainActivity : Activity() {
                         setPadding(dp(8), dp(6), dp(8), dp(6))
                     }
                     listOf(
-                        TAB_READY to "طلبات جاهزة (${readyOrders.size})",
+                        TAB_READY to "جاهزة (${readyOrders.size})",
                         TAB_MINE to "طلباتي (${myOrders.count { it.status != WaterOrder.STATUS_DELIVERED && it.status != WaterOrder.STATUS_CANCELLED }})",
-                        TAB_REPORTS to "حسابي المالي",
+                        TAB_REPORTS to "مالي",
+                        TAB_PROFILE to "ملفي الشخصي",
                         TAB_ACCOUNT to "حسابي"
                     ).forEach { (id, label) ->
                         val button = if (tab == id) primaryButton(label) {
@@ -485,6 +535,7 @@ class MainActivity : Activity() {
                         TAB_READY -> renderOrderList(content, readyOrders, ready = true)
                         TAB_MINE -> renderOrderList(content, myOrders, ready = false)
                         TAB_REPORTS -> renderReports(content)
+                        TAB_PROFILE -> renderProfile(content)
                         else -> renderAccount(content)
                     }
                 }
@@ -772,6 +823,16 @@ class MainActivity : Activity() {
             content, "الخطوة 1: قبول الطلب",
             "بقبولك يُسند الطلب إليك باسمك ولا يستطيع موظف آخر أخذه."
         )
+        if (!isOnlineSwitchOn()) {
+            content.addFull(
+                text(
+                    "⚪ أنت غير متصل؛ فعّل مفتاح الاتصال لقبول الطلبات الجاهزة.",
+                    16f, Palette.RED, bold = true, gravity = Gravity.CENTER
+                )
+            )
+            content.addFull(onlineSwitch(), 8)
+            content.addFull(space(8))
+        }
         if (order.hasCustomerLocation) {
             content.addFull(softButton("معاينة موقع العميل في الخرائط") {
                 LocationHelper.openMaps(
@@ -782,6 +843,10 @@ class MainActivity : Activity() {
             content.addFull(space(8))
         }
         content.addFull(primaryButton("✅ قبول الطلب وإسناده إليّ") {
+            if (!isOnlineSwitchOn()) {
+                toast("فعّل مفتاح «متصل» أولًا لقبول الطلبات الجاهزة.")
+                return@primaryButton
+            }
             val me = profile
             if (me == null) {
                 toast("تعذر جلب ملفك، حدّث الصفحة.")
@@ -1156,9 +1221,116 @@ class MainActivity : Activity() {
         content.addView(logCard)
     }
 
+
+    // ---------- الملف الشخصي وحالة الاتصال ----------
+
+    private fun isOnlineSwitchOn(): Boolean =
+        getSharedPreferences(PREFS_DRAFT, MODE_PRIVATE)
+            .getBoolean("driver_online", false)
+
+    private fun setOnlineSwitch(on: Boolean) {
+        getSharedPreferences(PREFS_DRAFT, MODE_PRIVATE).edit()
+            .putBoolean("driver_online", on).apply()
+    }
+
+    private fun onlineSwitch(): Switch = Switch(this).apply {
+        text = if (isOnlineSwitchOn()) "🟢 متصل الآن – تظهر للأدمن وفي الإسناد"
+            else "⚪ غير متصل – لا تظهر في الإسناد"
+        textSize = 17f
+        isChecked = isOnlineSwitchOn()
+        setOnCheckedChangeListener { _, checked ->
+            setOnlineSwitch(checked)
+            runTask(action = {
+                client.setPresence(checked)
+                if (checked) "صرت متصلًا؛ يراك الأدمن وتظهر في الإسناد."
+                else "صرت غير متصل؛ اختفيت من قائمة الإسناد."
+            }, onSuccess = { refresh(false) })
+        }
+    }
+
+    private fun renderProfile(content: LinearLayout) {
+        val me = profile
+        if (!profileLoaded && me != null) {
+            profileName = me.name
+            profilePhone = me.phone
+            profileEmail = me.email.ifBlank { client.email }
+            profileNationalId = me.nationalId
+            profilePhoto = me.photo
+            profileLoaded = true
+        }
+        content.addFull(text("ملفي الشخصي", 20f, Palette.DEEP, bold = true))
+        content.addFull(space(8))
+        val photoView = ImageView(this).apply {
+            setImageResource(R.drawable.ic_launcher)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            layoutParams = LinearLayout.LayoutParams(dp(150), dp(150)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+            }
+        }
+        if (profilePhoto.isNotBlank()) ProfileImage.loadInto(profilePhoto, photoView)
+        content.addView(photoView)
+        content.addFull(space(8))
+        content.addFull(softButton("🖼️ صورة بروفايل من المعرض") {
+            try {
+                @Suppress("DEPRECATION")
+                startActivityForResult(
+                    Intent(Intent.ACTION_GET_CONTENT).apply { type = "image/*" },
+                    REQUEST_PROFILE_GALLERY
+                )
+            } catch (e: Exception) { toast("المعرض غير متاح في هذا الهاتف.") }
+        })
+        content.addFull(softButton("📷 تصوير صورة بروفايل") {
+            takePhoto("profilePhoto", "")
+        }, 8)
+        if (profilePhoto.isNotBlank()) {
+            content.addFull(softButton("إزالة صورة البروفايل", Palette.RED) {
+                profilePhoto = ""
+                render()
+            }, 8)
+        }
+        content.addFull(space(10))
+        content.addFull(onlineSwitch())
+        content.addFull(
+            text(
+                if (isOnlineSwitchOn() && me?.isOnlineNow() == true)
+                    "🟢 حالتك عند الأدمن: متصل الآن."
+                else "⚪ حالتك عند الأدمن: غير متصل؛ فعّل المفتاح لتظهر في الإسناد.",
+                15f,
+                if (isOnlineSwitchOn()) Palette.GREEN else Palette.MUTED
+            ), 6
+        )
+        content.addFull(space(10))
+        content.addFull(bindInput(input("الاسم الكامل"), profileName) { profileName = it })
+        content.addFull(bindInput(input("رقم الجوال", numeric = true), profilePhone) { profilePhone = it }, 8)
+        content.addFull(bindInput(input("البريد الإلكتروني"), profileEmail) { profileEmail = it }, 8)
+        content.addFull(bindInput(input("رقم الهوية", numeric = true), profileNationalId) { profileNationalId = it }, 8)
+        content.addFull(
+            text(
+                "رقم الهوية وصورتك لا يظهران إلا لك وللأدمن.",
+                14f, Palette.MUTED, gravity = Gravity.CENTER
+            ), 6
+        )
+        content.addFull(primaryButton("💾 حفظ الملف الشخصي") {
+            if (profileName.isBlank() || profilePhone.isBlank()) {
+                toast("أدخل الاسم ورقم الجوال أولًا.")
+                return@primaryButton
+            }
+            runTask(action = {
+                client.updateMyProfile(
+                    profileName.trim(), profilePhone.trim(),
+                    profileEmail.trim(), profileNationalId.trim(), profilePhoto
+                )
+                "حُفظ ملفك الشخصي."
+            }, onSuccess = { profileLoaded = false; refresh(false) })
+        }, 12)
+    }
+
     private fun renderAccount(content: LinearLayout) {
         content.addView(ImageView(this).apply {
             setImageResource(R.drawable.ic_launcher)
+            profile?.photo?.takeIf { it.isNotBlank() }?.let {
+                ProfileImage.loadInto(it, this)
+            }
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             layoutParams = LinearLayout.LayoutParams(dp(150), dp(150)).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
@@ -1202,7 +1374,8 @@ class MainActivity : Activity() {
                 render()
             }
         }
-        content.addFull(watchSwitch, 16)
+        content.addFull(onlineSwitch(), 16)
+        content.addFull(watchSwitch, 10)
         content.addFull(
             text(
                 "موقعك الحي يُشارك أثناء التوصيل فقط من لحظة «خرج " +
@@ -1248,6 +1421,7 @@ class MainActivity : Activity() {
         private const val TAB_MINE = 1
         private const val TAB_ACCOUNT = 2
         private const val TAB_REPORTS = 3
+        private const val TAB_PROFILE = 4
         private const val STATE_LOADING = 0
         private const val STATE_SIGNED_OUT = 1
         private const val STATE_NO_PROFILE = 2
@@ -1255,5 +1429,6 @@ class MainActivity : Activity() {
         private const val STATE_APPROVED = 4
         private const val PREFS_DRAFT = "form_draft"
         private const val REQUEST_PHOTO = 31
+        private const val REQUEST_PROFILE_GALLERY = 32
     }
 }

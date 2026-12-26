@@ -9,7 +9,8 @@ rules_version = '2';
 // - water_orders/{id}: طلب بموقع العميل، إسناد موظف توصيل،
 //   إحداثيات الموظف الحية، رمز تأكيد، تحصيل، وسجل أحداث.
 //   العميل لطلبه، الموظف المعتمد للجاهز والمسند إليه، التحكم للكل.
-// - water_drivers/{uid}: ملف موظف التوصيل واعتماده وموقعه.
+// - water_drivers/{uid}: ملف المندوب الشخصي (هوية وصورة) واعتماده
+//   وحضوره وموقعه؛ قراءته للمندوب نفسه والأدمن فقط.
 // - water_order_proofs/{orderId}: صور إثبات الاستلام والتسليم.
 // - water_customers/{uid}: بيانات العميل الأساسية.
 // - water_remittances/{id}: توريدات المناديب للإدارة وكشف العجز.
@@ -150,7 +151,14 @@ service cloud.firestore {
         && request.resource.data.approved == false
         && request.resource.data.keys().hasOnly(
           ['name', 'phone', 'email', 'approved', 'available',
-           'lat', 'lng', 'locationAt', 'createdAt', 'updatedAt']);
+           'lat', 'lng', 'locationAt', 'createdAt', 'updatedAt',
+           'nationalId', 'photo', 'online', 'lastSeenAt'])
+        && (!('nationalId' in request.resource.data)
+          || (request.resource.data.nationalId is string
+            && request.resource.data.nationalId.size() <= 30))
+        && (!('photo' in request.resource.data)
+          || (request.resource.data.photo is string
+            && request.resource.data.photo.size() <= 200000));
       allow update: if
         // الموظف نفسه: بياناته وموقعه، دون اعتماد نفسه
         (signedIn()
@@ -159,7 +167,14 @@ service cloud.firestore {
           && request.resource.data.diff(resource.data)
                .affectedKeys().hasOnly(
                  ['name', 'phone', 'email', 'available', 'lat', 'lng',
-                  'locationAt', 'updatedAt']))
+                  'locationAt', 'updatedAt', 'nationalId', 'photo',
+                  'online', 'lastSeenAt'])
+          && (!('nationalId' in request.resource.data)
+            || (request.resource.data.nationalId is string
+              && request.resource.data.nationalId.size() <= 30))
+          && (!('photo' in request.resource.data)
+            || (request.resource.data.photo is string
+              && request.resource.data.photo.size() <= 200000)))
         // التحكم: الاعتماد أو إيقافه
         || (isWaterAdmin()
           && request.resource.data.diff(resource.data)

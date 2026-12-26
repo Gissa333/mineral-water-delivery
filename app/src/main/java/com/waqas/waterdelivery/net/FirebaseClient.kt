@@ -279,6 +279,8 @@ class FirebaseClient(context: Context) {
                     "name" to name, "phone" to phone, "email" to email,
                     "approved" to false, "available" to true,
                     "lat" to 0.0, "lng" to 0.0, "locationAt" to 0L,
+                    "nationalId" to "", "photo" to "",
+                    "online" to false, "lastSeenAt" to 0L,
                     "createdAt" to now, "updatedAt" to now
                 )
             )
@@ -291,6 +293,42 @@ class FirebaseClient(context: Context) {
                 )
             )
         }
+    }
+
+    /** تحديث الملف الشخصي للمندوب نفسه: اسم وجوال وبريد وهوية وصورة. */
+    fun updateMyProfile(
+        name: String, phone: String, email: String,
+        nationalId: String, photo: String
+    ) {
+        ensureFreshToken()
+        patchDocument(
+            "water_drivers", uid,
+            mapOf(
+                "name" to name, "phone" to phone, "email" to email,
+                "nationalId" to nationalId, "photo" to photo,
+                "updatedAt" to System.currentTimeMillis()
+            )
+        )
+    }
+
+    /** مفتاح الاتصال: متصل يظهر للأدمن وفي الإسناد، وغير متصل يختفي. */
+    fun setPresence(online: Boolean) {
+        ensureFreshToken()
+        val now = System.currentTimeMillis()
+        patchDocument(
+            "water_drivers", uid,
+            mapOf("online" to online, "lastSeenAt" to now, "updatedAt" to now)
+        )
+    }
+
+    /** نبض حضور دوري أثناء فتح التطبيق أو عمل خدمة التوصيل. */
+    fun heartbeatPresence() {
+        ensureFreshToken()
+        val now = System.currentTimeMillis()
+        patchDocument(
+            "water_drivers", uid,
+            mapOf("online" to true, "lastSeenAt" to now, "updatedAt" to now)
+        )
     }
 
     /** كل موظفي التوصيل لحساب التحكم. */
@@ -316,7 +354,10 @@ class FirebaseClient(context: Context) {
         val now = System.currentTimeMillis()
         patchDocument(
             "water_drivers", uid,
-            mapOf("lat" to lat, "lng" to lng, "locationAt" to now, "updatedAt" to now)
+            mapOf(
+                "lat" to lat, "lng" to lng, "locationAt" to now,
+                "online" to true, "lastSeenAt" to now, "updatedAt" to now
+            )
         )
     }
 
@@ -415,7 +456,11 @@ class FirebaseClient(context: Context) {
         lng = f.optDouble("lng", 0.0),
         locationAt = f.optLong("locationAt", 0L),
         createdAt = f.optLong("createdAt", 0L),
-        updatedAt = f.optLong("updatedAt", 0L)
+        updatedAt = f.optLong("updatedAt", 0L),
+        nationalId = f.optString("nationalId"),
+        photo = f.optString("photo"),
+        online = f.optBoolean("online", false),
+        lastSeenAt = f.optLong("lastSeenAt", 0L)
     )
 
     // ---------- تحويل الحقول ----------

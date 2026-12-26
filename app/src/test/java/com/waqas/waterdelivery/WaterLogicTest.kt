@@ -5,6 +5,7 @@ import com.waqas.waterdelivery.data.ReportLogic
 import com.waqas.waterdelivery.data.WaterLogic
 import com.waqas.waterdelivery.data.WaterRemittance
 import com.waqas.waterdelivery.data.WaterOrder
+import com.waqas.waterdelivery.data.WaterDriver
 import com.waqas.waterdelivery.data.WaterProduct
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -81,6 +82,19 @@ class WaterLogicTest {
         val more = WaterLogic.appendEvent(events, "خرج للتوصيل", 2000L)
         assertEquals(2, more.lines().size)
         assertEquals(4, WaterLogic.newConfirmationCode(123456789L).length)
+    }
+
+    @Test
+    fun driverOnlineOnlyWithFreshHeartbeat() {
+        val now = 1_000_000L
+        assertTrue(WaterDriver(online = true, lastSeenAt = now - 30_000L)
+            .isOnlineNow(now))
+        assertTrue(!WaterDriver(online = true, lastSeenAt = now - 120_000L)
+            .isOnlineNow(now))
+        assertTrue(!WaterDriver(online = false, lastSeenAt = now)
+            .isOnlineNow(now))
+        assertTrue(!WaterDriver(online = true, lastSeenAt = 0L)
+            .isOnlineNow(now))
     }
 
     @Test
